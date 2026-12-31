@@ -67,8 +67,12 @@ jobs:
             echo "$1: $debug in debug (floor $2), $release in release (floor $3)"
             test "${debug:-0}" -ge "$2" && test "${release:-0}" -ge "$3"
           }
-          floor PurchaseCoreTests 60 22
-          floor PurchaseTestKitTests 95 27
-          floor PurchaseStoreKitTests 27 27
-          floor PurchaseLaunchTests 4 3
+          # What ran when these were last set: 219/86, 203/40, 81/81, 7/5, 8/8, 4/4. The
+          # floors had been left at a third of what ran, and three whole suites could have
+          # gone missing under them.
+          floor PurchaseCoreTests 210 82
+          floor PurchaseTestKitTests 195 38
+          floor PurchaseStoreKitTests 78 78
+          floor PurchaseLaunchTests 7 5
+          floor PurchaseUITests 8 8
           floor PurchaseAPITests 4 3

@@ -64,6 +64,11 @@ targets:
       # cannot read the repository, so the test bundle has to carry its own copy.
       - path: Demo.storekit
         buildPhase: resources
+      # Two subscriptions whose introductory offers have a length of their own — a week
+      # free, three months paid up front — which nothing the Demo sells has. For
+      # `RealOfferLengthTests`, and no scheme's configuration: the test opens it itself.
+      - path: OfferLengths.storekit
+        buildPhase: resources
     dependencies:
       - target: Demo
       - package: swift-storekit

@@ -98,9 +98,13 @@ struct ReleaseCheck: CommandPlugin {
     private static let panelModule = "15PurchaseDebugUI"
 
     func performCommand(context: PluginContext, arguments: [String]) async throws {
+        // Before anything is built: an argument this does not know is an error, not something
+        // to carry on past. `--app=/path` was taken for no argument at all, the package was
+        // checked instead, and "clean" was printed of an app nobody had opened.
+        let apps = try Self.apps(in: arguments)
         let nm = try context.tool(named: "nm").url
-        if arguments.contains("--app") || arguments.contains("--debug-app") {
-            try checkApps(arguments: arguments, context: context, nm: nm)
+        if let apps {
+            try checkApps(release: apps.release, debug: apps.debug, context: context, nm: nm)
             return
         }
 
@@ -134,19 +138,15 @@ struct ReleaseCheck: CommandPlugin {
 
     /// `--app <Release .app> --debug-app <Debug .app>`. The debug app is the control:
     /// the same search has to find the simulated store where it is known to be.
-    private func checkApps(arguments: [String], context: PluginContext, nm: URL) throws {
-        func value(after flag: String) throws -> URL {
-            guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else {
-                throw Failure("\(flag) <path to a built .app> is needed: both --app and --debug-app, one as the control for the other")
-            }
-            let path = arguments[index + 1]
+    private func checkApps(release: String, debug: String, context: PluginContext, nm: URL) throws {
+        func app(at path: String) throws -> URL {
             let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : context.package.directoryURL.appending(path: path)
             guard FileManager.default.fileExists(atPath: url.path) else { throw Failure("there is nothing at \(url.path)") }
             return url
         }
         let strings = try context.tool(named: "strings").url
-        let release = try contents(ofApp: value(after: "--app"), nm: nm, strings: strings)
-        let debug = try contents(ofApp: value(after: "--debug-app"), nm: nm, strings: strings)
+        let release = try contents(ofApp: app(at: release), nm: nm, strings: strings)
+        let debug = try contents(ofApp: app(at: debug), nm: nm, strings: strings)
 
         let linksThePanel = debug.contains { $0.contains(Self.panelModule) }
         let expected = Self.forbiddenInAnApp.filter { $0 != Self.panel || linksThePanel }
@@ -187,6 +187,29 @@ struct ReleaseCheck: CommandPlugin {
         print(
             "release-check: the app is clean — \(expected.count) names found in the debug app\(panelNote), none in the release app, which carries \(Self.appControl) and nothing of the test kit"
         )
+    }
+
+    /// The two apps the arguments name, or nil where they name none and the package is to be
+    /// checked. **Anything else is an error**: an argument not known, a flag given twice or
+    /// with nothing after it, or one app without the other.
+    private static func apps(in arguments: [String]) throws -> (release: String, debug: String)? {
+        let usage = "It takes no arguments, to check the package, or `--app <Release .app> --debug-app <Debug .app>`, to check an app."
+        var paths: [String: String] = [:]
+        var rest = arguments[...]
+        while let flag = rest.popFirst() {
+            guard flag == "--app" || flag == "--debug-app" else {
+                throw Failure("\"\(flag)\" is not an argument this takes. \(usage)")
+            }
+            guard let path = rest.popFirst(), !path.hasPrefix("--"), !path.isEmpty else {
+                throw Failure("\(flag) needs the path to a built .app after it. \(usage)")
+            }
+            guard paths.updateValue(path, forKey: flag) == nil else { throw Failure("\(flag) is given twice. \(usage)") }
+        }
+        if paths.isEmpty { return nil }
+        guard let release = paths["--app"], let debug = paths["--debug-app"] else {
+            throw Failure("both --app and --debug-app are needed, one as the control for the other. \(usage)")
+        }
+        return (release, debug)
     }
 
     /// Every symbol and every string in every Mach-O file of the bundle. In a debug-type
@@ -263,6 +286,13 @@ struct ReleaseCheck: CommandPlugin {
         // Read to the end before waiting: a library's symbols overfill a pipe.
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        // A file that could not be read is not a file with nothing in it. Taken for one, the
+        // artifact carrying the simulated store could fail to be read and the check pass on
+        // the others. (`nm` on a stripped file says so on stderr, and still exits 0.)
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+            throw Failure(
+                "\(tool.lastPathComponent) could not read \(arguments.last ?? "its input") (exit \(process.terminationStatus)), so nothing is proven of it")
+        }
         return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
     }
 }

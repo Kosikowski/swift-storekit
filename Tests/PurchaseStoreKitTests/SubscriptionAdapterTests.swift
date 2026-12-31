@@ -204,6 +204,45 @@ struct SubscriptionAdapterTests {
         #expect(owned.first { $0.id == pro }?.expirationDate == nil)
     }
 
+    /// StoreKit gives a non-renewing subscription's transaction no end, but the adapter does
+    /// not rest on that: an end on something that is not a subscription would cut its hold
+    /// short, and an offer on it would be counted as an introductory offer used.
+    @Test("an end or an offer on something that is NOT a subscription is left behind: only a subscription has either")
+    func unlockCarriesNeither() async {
+        var odd = gateway.transaction(pro, date: start)
+        odd.expirationDate = end
+        odd.offerType = .introductory
+        odd.offerID = "intro"
+        odd.offerPaymentMode = .freeTrial
+        let plain = OwnedProduct(id: pro, originalPurchaseDate: start)
+        #expect(TransactionTriage.verdict(for: odd, catalogue: catalogue) == .adopt(plain))
+        gateway.state.withLock { $0.entitlements = [odd] }
+        #expect(await front.ownedProducts() == [plain])
+        // The same facts on a subscription are kept.
+        let subscribed = gateway.subscription(monthly, from: start, to: end, offer: (.introductory, "intro", .freeTrial))
+        guard case let .adopt(owned) = TransactionTriage.verdict(for: subscribed, catalogue: catalogue) else {
+            Issue.record("a subscription should be adopted")
+            return
+        }
+        #expect(owned.expirationDate == end)
+        #expect(owned.offer == AppliedOffer(kind: .introductory, id: "intro", paymentMode: .freeTrial))
+    }
+
+    @Test(
+        "a price increase crosses as what it asks of the person: nothing, consent, or nothing more",
+        arguments: [
+            (Product.SubscriptionInfo.RenewalInfo.PriceIncreaseStatus.noIncreasePending, Renewal.PriceIncrease.none),
+            (.pending, .awaitingConsent), (.agreed, .agreed),
+        ])
+    func priceIncrease(status: Product.SubscriptionInfo.RenewalInfo.PriceIncreaseStatus, expected: Renewal.PriceIncrease) {
+        let snapshot = RenewalSnapshot(
+            willAutoRenew: true, autoRenewPreference: monthly.rawValue, expirationReason: nil, isInBillingRetry: false,
+            gracePeriodExpirationDate: nil, priceIncreaseStatus: status, renewalPrice: 17.99, currencyCode: "USD",
+            eligibleWinBackOfferIDs: [])
+        #expect(SubscriptionTriage.renewal(snapshot).priceIncrease == expected)
+        #expect(held(self.status(.subscribed, snapshot))?.renewal?.priceIncrease == expected)
+    }
+
     @Test("a transaction UPGRADED AWAY FROM is not counted in the listing, and is finished, unannounced, on the stream")
     func upgradedAwayFrom() async {
         let old = gateway.subscription(monthly, from: start, to: end, isUpgraded: true)
@@ -278,6 +317,19 @@ struct SubscriptionAdapterTests {
             Issue.record("a status change should still be heard")
             return
         }
+        // That one could have been waiting in the stream when the transactions ended. Given
+        // time for their end to have been dealt with, what is announced now is heard only if
+        // the stream is really still open.
+        try? await Task.sleep(for: .milliseconds(50))
+        gateway.announce(status(.expired, renewal(willRenew: false, reason: .autoRenewDisabled)))
+        gateway.request(IntentSnapshot(productID: pro))
+        // Two sources, two tasks: which of the two is heard first is nobody's to say.
+        var heard: [TransactionUpdate] = []
+        for _ in 0..<2 { if let update = await updates.next() { heard.append(update) } }
+        #expect(heard.contains(.purchaseRequested(RequestedPurchase(product: pro))))
+        #expect(heard.contains { update in
+            if case let .subscriptionChanged(later) = update { later.state == .expired(.autoRenewDisabled) } else { false }
+        })
         gateway.endEverything()
         #expect(await updates.next() == nil)
     }

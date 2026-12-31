@@ -64,6 +64,10 @@ public struct StoreLaunch {
     /// - Parameters:
     ///   - logger: given to the store and to the App Store front alike, so that a purchase
     ///     that does not verify is heard of whichever of them met it.
+    ///   - offerSigner: the app's server, signing promotional offers and the introductory
+    ///     override, for whichever store this launch is on: the simulated one takes a
+    ///     signature as the App Store does. Without it a purchase with either fails with
+    ///     `offerNotSigned`.
     ///   - live: the store when no scenario asks for a simulated one. The App Store unless
     ///     you say otherwise; a build sold some other way says `EverythingOwnedStoreFront`.
     ///   - arguments: searched for `-PurchaseScenario <text>`, in a DEBUG build only.
@@ -72,6 +76,7 @@ public struct StoreLaunch {
         catalogue: Catalogue,
         clock: any TimeProviding = SystemClock(),
         logger: any PurchaseLogging = SilentPurchaseLogger(),
+        offerSigner: (any OfferSigning)? = nil,
         live: ((Catalogue, any PurchaseLogging) -> any StoreFront)? = nil,
         arguments: [String] = ProcessInfo.processInfo.arguments,
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -82,7 +87,7 @@ public struct StoreLaunch {
                 let front = SimulatedStoreFront(catalogue: catalogue, clock: clock)
                 front.apply(scenario)
                 return StoreLaunch(
-                    store: PurchaseStore(catalogue: catalogue, front: front, clock: clock, logger: logger),
+                    store: PurchaseStore(catalogue: catalogue, front: front, offerSigner: offerSigner, clock: clock, logger: logger),
                     simulated: front)
             }
         } catch {
@@ -90,7 +95,7 @@ public struct StoreLaunch {
         }
         #endif
         let front = live?(catalogue, logger) ?? AppStoreFront(catalogue: catalogue, logger: logger)
-        return on(front, catalogue: catalogue, clock: clock, logger: logger)
+        return on(front, catalogue: catalogue, offerSigner: offerSigner, clock: clock, logger: logger)
     }
 
     /// A store for a SwiftUI preview, arranged by a scenario: `"owns=pro"`,
@@ -118,9 +123,10 @@ public struct StoreLaunch {
 
     /// Opens `any StoreFront`: the store takes a front of one type.
     private static func on(
-        _ front: some StoreFront, catalogue: Catalogue, clock: any TimeProviding, logger: any PurchaseLogging
+        _ front: some StoreFront, catalogue: Catalogue, offerSigner: (any OfferSigning)?, clock: any TimeProviding,
+        logger: any PurchaseLogging
     ) -> StoreLaunch {
-        let store = PurchaseStore(catalogue: catalogue, front: front, clock: clock, logger: logger)
+        let store = PurchaseStore(catalogue: catalogue, front: front, offerSigner: offerSigner, clock: clock, logger: logger)
         #if DEBUG
         return StoreLaunch(store: store, simulated: nil)
         #else

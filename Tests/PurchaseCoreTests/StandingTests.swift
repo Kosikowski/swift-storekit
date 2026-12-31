@@ -178,6 +178,69 @@ struct OwnershipRuleTests {
         #expect(resolver.counts(owned, in: catalogue) == counts)
     }
 
+    @Test("a subscription that honours Family Sharing counts however it arrived", arguments: [
+        Ownership.purchased, .familyShared, .assigned, .unrecognised,
+    ])
+    func sharedSubscription(ownership: Ownership) {
+        let catalogue: Catalogue = [.subscription("monthly", in: "group", level: 1)]
+        let owned = OwnedProduct(id: "monthly", originalPurchaseDate: now, ownership: ownership)
+        #expect(resolver.counts(owned, in: catalogue))
+        #expect(resolver.subscription(in: "group", statuses: [status("monthly", ownership)], listed: [], catalogue: catalogue).isActive == true)
+    }
+
+    /// Counted, a family member's plan would complete a purchase as "subscribed" while the
+    /// standing, which leaves it out, said nobody was.
+    @Test("a subscription that ignores Family Sharing does not count when shared, to a purchase or to the standing", arguments: [
+        (Ownership.purchased, true), (.assigned, true), (.familyShared, false), (.unrecognised, false),
+    ])
+    func unsharedSubscription(ownership: Ownership, counts: Bool) {
+        let catalogue: Catalogue = [.subscription("monthly", in: "group", level: 1, familySharing: .ignored)]
+        let owned = OwnedProduct(id: "monthly", originalPurchaseDate: now, ownership: ownership)
+        #expect(resolver.counts(owned, in: catalogue) == counts)
+        let standing = resolver.subscription(in: "group", statuses: [status("monthly", ownership)], listed: [], catalogue: catalogue)
+        #expect(standing.isActive == counts)
+        #expect((standing == .none) == !counts)
+    }
+
+    @Test("what the catalogue does not have counts for nothing, however it arrived")
+    func foreign() {
+        #expect(!resolver.counts(OwnedProduct(id: "somebody.elses", originalPurchaseDate: now), in: Shop.catalogue))
+    }
+
+    private func status(_ product: ProductID, _ ownership: Ownership) -> HeldSubscription {
+        HeldSubscription(
+            product: product, group: "group", ownership: ownership, state: .subscribed, firstSubscribed: now, periodStarted: now,
+            periodEnds: now.addingTimeInterval(86_400))
+    }
+
+    @Test("lent by TWO trials at once, an unlock is on the one that runs longest; when that ends, on neither")
+    func twoTrials() {
+        let short: ProductID = "com.example.trial.week"
+        let long: ProductID = "com.example.trial.month"
+        let catalogue: Catalogue = [
+            .unlock(Shop.pro), .trial(short, of: [Shop.pro], lasting: .seconds(7 * 86_400)),
+            .trial(long, of: [Shop.pro], lasting: .seconds(30 * 86_400)),
+        ]
+        let week = TrialPeriod(startedAt: now, endsAt: now.addingTimeInterval(7 * 86_400))
+        let month = TrialPeriod(startedAt: now, endsAt: now.addingTimeInterval(30 * 86_400))
+        let owned = [OwnedProduct(id: short, originalPurchaseDate: now), OwnedProduct(id: long, originalPurchaseDate: now)]
+        for order in [owned, owned.reversed()] {
+            let standing = resolver.standing(owned: Array(order), catalogue: catalogue, asOf: now)
+            #expect(standing.access(to: Shop.pro, at: now) == .onTrial(month, via: long))
+            // The short one over, the long one still lends.
+            #expect(standing.access(to: Shop.pro, at: week.endsAt) == .onTrial(month, via: long))
+            #expect(standing.trial(short, at: week.endsAt) == .used(week))
+            #expect(standing.access(to: Shop.pro, at: month.endsAt) == ProductAccess.none)
+            // And the store looks again at the first end, then the second.
+            #expect(standing.nextExpiry(after: now) == week.endsAt)
+            #expect(standing.nextExpiry(after: week.endsAt) == month.endsAt)
+        }
+        // The short one alone, started later, lends by itself.
+        let alone = resolver.standing(owned: [OwnedProduct(id: short, originalPurchaseDate: now)], catalogue: catalogue, asOf: now)
+        #expect(alone.access(to: Shop.pro, at: now) == .onTrial(week, via: short))
+        #expect(alone.trial(long, at: now) == .available)
+    }
+
     @Test("a non-renewing subscription counts when bought, or assigned as a seat, and not when shared", arguments: [
         (Ownership.purchased, true), (.assigned, true), (.familyShared, false), (.unrecognised, false),
     ])

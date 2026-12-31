@@ -1,0 +1,73 @@
+{
+  "identifier" : "0FFE71E5",
+  "nonRenewingSubscriptions" : [],
+  "products" : [],
+  "settings" : {},
+  "subscriptionGroups" : [
+    {
+      "id" : "21482100",
+      "localizations" : [],
+      "name" : "A week free",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "15.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "6800000101",
+          "introductoryOffer" : {
+            "internalID" : "6800000102",
+            "numberOfPeriods" : 1,
+            "paymentMode" : "free",
+            "subscriptionPeriod" : "P1W"
+          },
+          "localizations" : [
+            { "description" : "A month, the first week free.", "displayName" : "Week Free", "locale" : "en_US" }
+          ],
+          "productID" : "com.example.purchasedemo.lengths.weekfree",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Lengths: a week free",
+          "subscriptionGroupID" : "21482100",
+          "type" : "RecurringSubscription",
+          "winbackOffers" : []
+        }
+      ]
+    },
+    {
+      "id" : "21482200",
+      "localizations" : [],
+      "name" : "Three months up front",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "15.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "6800000201",
+          "introductoryOffer" : {
+            "displayPrice" : "29.99",
+            "internalID" : "6800000202",
+            "numberOfPeriods" : 1,
+            "paymentMode" : "payUpFront",
+            "subscriptionPeriod" : "P3M"
+          },
+          "localizations" : [
+            { "description" : "A month, the first three paid at once.", "displayName" : "Quarter Up Front", "locale" : "en_US" }
+          ],
+          "productID" : "com.example.purchasedemo.lengths.upfront",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Lengths: three months up front",
+          "subscriptionGroupID" : "21482200",
+          "type" : "RecurringSubscription",
+          "winbackOffers" : []
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 4,
+    "minor" : 0
+  }
+}

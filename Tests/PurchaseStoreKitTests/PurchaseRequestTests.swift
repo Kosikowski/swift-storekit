@@ -69,7 +69,11 @@ struct StoreKitValueTests {
         #expect(LiveStoreKitGateway.paymentMode(.init(rawValue: "LATER")) == .unrecognised)
     }
 
-    @Test("each billing plan crosses as itself, and one StoreKit adds later as unrecognised")
+    private static var hasBillingPlans: Bool { if #available(macOS 26.4, iOS 26.4, *) { true } else { false } }
+
+    // Skipped, and shown as skipped, where the OS has no billing plans: returning early, it
+    // reported a pass having asserted nothing.
+    @Test("each billing plan crosses as itself, and one StoreKit adds later as unrecognised", .enabled(if: hasBillingPlans))
     func plans() {
         guard #available(macOS 26.4, iOS 26.4, *) else { return }
         #expect(LiveStoreKitGateway.plan(.monthly) == .monthly)
@@ -116,6 +120,19 @@ struct AppleViewResultTests {
         #expect(store.pendingApprovals == [monthly])
         #expect(try await store.takePurchase(.success(.userCancelled), productID: monthly) == .cancelled)
         #expect(try await store.takePurchase(.failure(StoreKitError.userCancelled), productID: monthly) == .cancelled)
+    }
+
+    @Test("a view's result for something the catalogue does not sell is refused, pending or not, and nothing waits for approval")
+    func foreign() async throws {
+        let foreign: ProductID = "com.example.somebody.elses"
+        await #expect(throws: PurchaseError.productUnavailable) {
+            try await store.takePurchase(.success(.pending), productID: foreign)
+        }
+        #expect(store.pendingApprovals.isEmpty)
+        #expect(try await store.takePurchase(.success(.userCancelled), productID: foreign) == .cancelled)
+        await #expect(throws: PurchaseError.network) {
+            try await store.takePurchase(.failure(URLError(.timedOut)), productID: foreign)
+        }
     }
 
     @Test("a view's failure is thrown as its kind")

@@ -135,6 +135,7 @@ Test your own app against `SimulatedStoreFront` and a `ManualClock`, both from `
 | [Subscriptions](docs/15-subscriptions.md) | Declaring them, where a subscriber stands, renewals, plan changes, managing, the 12-month commitment, bundles, purchases asked for on the App Store, Apple's messages, non-renewing subscriptions, testing |
 | [Offers](docs/16-offers.md) | Introductory, win-back and promotional offers, the override, codes, and a server that signs |
 | [Testing](docs/05-testing.md) | Apple's environments, and where the simulated store fits |
+| [Test scripts](docs/test-scripts.md) | The checks that are not Swift tests, what each proves, and how to run it |
 | [The simulated store](docs/06-simulated-store.md) | Behaviour, scenarios, the debug panel, previews |
 | [Release safety](docs/07-release-safety.md) | Keeping the simulated store out of what ships |
 | [The StoreKit adapter](docs/08-storekit-adapter.md) | Calls made, finish policy, error mapping |

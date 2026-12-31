@@ -20,22 +20,47 @@
 import Foundation
 public import PurchaseCore
 
-/// A store in which every unlock is already owned and nothing is for sale.
+/// A store in which everything is already owned and nothing is for sale: every unlock, every
+/// subscription, and every non-renewing subscription, which is always running.
 public struct EverythingOwnedStoreFront: StoreFront {
     public let catalogue: Catalogue
+    private let clock: any TimeProviding
 
-    public init(catalogue: Catalogue) {
+    /// - Parameter clock: the clock a non-renewing subscription's period is dated by. Give it
+    ///   the store's own, where that is not the system's.
+    public init(catalogue: Catalogue, clock: any TimeProviding = SystemClock()) {
         self.catalogue = catalogue
+        self.clock = clock
     }
 
     public func products() async throws(PurchaseError) -> [StoreProduct] { [] }
 
-    /// Every unlock, owned since long ago. Trials are left out, so none is on offer:
-    /// everything a trial would lend is already held.
+    /// Everything but the trials, owned since long ago. Trials are left out, so none is on
+    /// offer: everything a trial would lend is already held. A subscription has no end, and
+    /// is subscribed for good.
+    ///
+    /// **A non-renewing subscription is bought again as often as it takes to be running.**
+    /// Its period is its purchase date and the catalogue's duration, so one "owned since
+    /// long ago" ended long ago, and a build that is the paid edition locked its buyer out
+    /// of it with nothing to buy. Dated instead at the start of the half-duration this
+    /// moment falls in: the same date at every read for half its duration, so the standing
+    /// is not republished at each, and always with at least half of it left to run. When a
+    /// period does end, the store looks again, as it does at any end, and finds the next.
     public func ownedProducts() async -> [OwnedProduct] {
-        catalogue.entries
+        let now = clock.now
+        return catalogue.entries
             .filter { $0.trialTerms == nil }
-            .map { OwnedProduct(id: $0.id, originalPurchaseDate: .distantPast) }
+            .map { entry in
+                guard let terms = entry.nonRenewingTerms else { return OwnedProduct(id: entry.id, originalPurchaseDate: .distantPast) }
+                return OwnedProduct(id: entry.id, originalPurchaseDate: Self.purchase(running: terms, at: now))
+            }
+    }
+
+    /// The start of the half-duration `now` falls in.
+    static func purchase(running terms: NonRenewingTerms, at now: Date) -> Date {
+        let half = terms.duration.timeInterval / 2
+        guard half > 0, half.isFinite else { return now }
+        return Date(timeIntervalSinceReferenceDate: (now.timeIntervalSinceReferenceDate / half).rounded(.down) * half)
     }
 
     public func purchase(

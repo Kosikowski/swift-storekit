@@ -310,8 +310,18 @@ private struct PanelContent: View {
             Button("Let restores finish") { simulated.restoreGate.open() }
             Button("Forget every purchase", role: .destructive) {
                 simulated.reset()
-                Task { await store.refresh() }
+                Task { await Self.forget(in: store) }
             }
+        }
+    }
+
+    /// The app's store forgets with the simulated one: what waited for approval, what was
+    /// held, which introductory offers were used. A store of an app's own can only read again.
+    private static func forget(in store: any PurchaseStateProviding & PurchaseCommanding) async {
+        if let store = store as? PurchaseStore {
+            await store.forgetWhatTheStoreDoesNotSay()
+        } else {
+            await store.refresh()
         }
     }
 

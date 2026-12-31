@@ -17,6 +17,9 @@
 ///     store.deliver(pro)
 ///     await waitUntil { purchases.standing.ownership(of: "pro") != nil }
 ///     #expect(purchases.standing.ownership(of: "pro") != nil)
+///
+/// In a cancelled task it gives up at once, with whatever the condition says then: a
+/// cancelled sleep returns immediately, and waiting on would be spinning until the timeout.
 @discardableResult
 public func waitUntil(
     timeout: Duration = .seconds(5),
@@ -28,6 +31,10 @@ public func waitUntil(
         if await condition() { return true }
         if clock.now >= deadline { return false }
         await Task.yield()
-        try? await Task.sleep(for: .milliseconds(1))
+        do {
+            try await Task.sleep(for: .milliseconds(1))
+        } catch {
+            return await condition()
+        }
     }
 }

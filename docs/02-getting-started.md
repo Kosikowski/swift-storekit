@@ -39,7 +39,7 @@ targets: [
 |---|---|---|
 | `PurchaseCore` | the app | All the logic. Imports Foundation and Observation only. |
 | `PurchaseStoreKit` | the app | `AppStoreFront`: the App Store behind Core's protocols. |
-| `PurchaseUI` | the app | Two environment entries, `.purchaseStore(_:)`, `PurchaseButton`, `RestorePurchasesButton`. No paywall. |
+| `PurchaseUI` | the app | Two environment entries, `.purchaseStore(_:)`, `PurchaseButton`, `RestorePurchasesButton`, `ManageSubscriptionsButton`, `.storeMessages(deferredWhile:showing:)`. No paywall. |
 | `PurchaseLaunch` | the app | `StoreLaunch.make(catalogue:)`: the store for this launch. The App Store — and, in a debug build given `-PurchaseScenario`, a simulated one. |
 | `PurchaseDebugUI` | the app | `PurchaseDebugPanel`, which drives a simulated store in a running debug build and draws nothing in a release one. |
 | `PurchaseTestKit` | **test targets only** — an app that links it does not build | `SimulatedStoreFront`, `AnswerGate`, `Scenario` (debug builds); `ManualClock`, `waitUntil`, `RecordingPurchaseLogger`, `StoreKitConfiguration` (every build). |
@@ -101,11 +101,11 @@ StoreLaunch.make(catalogue: Shop.catalogue) { catalogue, _ in
 }
 ```
 
-It answers that every unlock has been owned since long ago, offers no trial, sells nothing (`products()` is empty and `purchase` throws `.purchaseNotAllowed`), and completes a restore without doing anything. It ships in release builds by design, is chosen by a target or a compilation condition of your own, and cannot be switched on by a launch argument or a preference. It is a product of its own so that an App Store build does not link it.
+It answers that every unlock and every subscription has been owned since long ago, that every non-renewing subscription is running (bought again, in effect, as often as it takes: one "owned since long ago" would have ended long ago), offers no trial, sells nothing (`products()` is empty and `purchase` throws `.purchaseNotAllowed`), and completes a restore without doing anything. It ships in release builds by design, is chosen by a target or a compilation condition of your own, and cannot be switched on by a launch argument or a preference. It is a product of its own so that an App Store build does not link it.
 
 **Writing the root yourself** is still possible, and is what a screenshots configuration with a condition of its own wants (`#if SCREENSHOTS`, in a configuration named `Debug-Screenshots`): `SimulatedStoreFront` and `Scenario` are public, in `PurchaseSimulator`, and [release safety](07-release-safety.md#writing-the-root-yourself) has the shape. That code is then the one place in your app with an `#if` in it.
 
-`PurchaseStore` is `@MainActor` and `@Observable`. Building one touches nothing: no listener is started and nothing is read until `start()`, so a store made for a preview or a test has not spoken to anything. `PurchaseStore.init(catalogue:front:clock:logger:listingGrace:)` defaults the clock to `SystemClock()`, the logger to `SilentPurchaseLogger()` and `listingGrace` to 30 seconds. A second initialiser takes the five store roles one at a time ([architecture](01-architecture.md)).
+`PurchaseStore` is `@MainActor` and `@Observable`. Building one touches nothing: no listener is started and nothing is read until `start()`, so a store made for a preview or a test has not spoken to anything. `PurchaseStore.init(catalogue:front:offerSigner:clock:logger:listingGrace:renewalGrace:)` defaults the signer to none, the clock to `SystemClock()`, the logger to `SilentPurchaseLogger()`, and `listingGrace` and `renewalGrace` to 30 seconds each. A second initialiser takes the five store roles one at a time, and beside them what reads subscription statuses, what reads introductory eligibility, and the signer ([architecture](01-architecture.md)).
 
 ## Put the store in the environment
 
@@ -187,7 +187,7 @@ extension Standing {
 }
 ```
 
-`ProductAccess.isGranted` is true when owned or lent by a running trial, false when neither, and **nil until the store has answered**. It is a `Bool?` and not a `Bool` on purpose: an optional cannot be tested with `if` until somebody has decided what nil means for the thing being asked, and "no" is nearly always the wrong decision. If Pro means something else in your app — several unlocks, a trial that lends only part of it — write the `switch` yourself.
+`ProductAccess.isGranted` is true when owned, lent by a running trial, subscribed to, or inside a non-renewing subscription's period; false when none of those, and **nil until the store has answered**. It is a `Bool?` and not a `Bool` on purpose: an optional cannot be tested with `if` until somebody has decided what nil means for the thing being asked, and "no" is nearly always the wrong decision. If Pro means something else in your app — several unlocks, a trial that lends only part of it — write the `switch` yourself.
 
 A gate then waits for the answer, so the unknown case cannot arise by accident:
 
