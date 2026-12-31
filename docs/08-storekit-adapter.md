@@ -83,6 +83,8 @@ Whether an adopted transaction *counts* for this account — a family-shared tri
 | `StoreKitError.invalidPresentationContext` (SDK 27) | `invalidConfirmation`. Matched by name so that the adapter compiles against the 26 SDK; a test that only exists where the case can be spelt pins the name. |
 | `Product.PurchaseError.productUnavailable` | `productUnavailable` |
 | `Product.PurchaseError.purchaseNotAllowed` | `purchaseNotAllowed` |
+| `Product.PurchaseError.invalidQuantity` | `system`: the package never asks for a quantity, so this is StoreKit's fault and not the person's |
+| The package's own `PurchaseError`, thrown while the request is built (an offer the product does not have, a billing plan this OS cannot buy on) | itself |
 | `Product.PurchaseError.ineligibleForOffer` | `offerRefused(.notEligible)` |
 | `Product.PurchaseError.invalidOfferSignature` | `offerRefused(.invalidSignature)` — the app's server, and apart from the rest for that reason |
 | `Product.PurchaseError.invalidOfferIdentifier`, `.invalidOfferPrice`, `.missingOfferParameters` | `offerRefused(.unknownOffer)`, `(.invalidPrice)`, `(.missingParameters)` |

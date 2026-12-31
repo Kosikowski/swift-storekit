@@ -2,11 +2,43 @@ import Foundation
 import PurchaseCore
 import PurchaseLaunch
 import PurchaseTestKit
+import Synchronization
 import Testing
 
 private let pro: ProductID = "com.example.pro"
 private let trial: ProductID = "com.example.trial"
-private let catalogue: Catalogue = [.unlock(pro), .trial(trial, of: [pro], lasting: .seconds(14 * 86_400))]
+private let monthly: ProductID = "com.example.pro.monthly"
+private let catalogue: Catalogue = [
+    .unlock(pro), .trial(trial, of: [pro], lasting: .seconds(14 * 86_400)), .subscription(monthly, in: "21900005", level: 1),
+]
+
+/// A live store that sells, and remembers what each purchase asked for.
+private final class Sells: StoreFront {
+    private let asked = Mutex<[PurchaseOptions]>([])
+    var options: [PurchaseOptions] { asked.withLock { $0 } }
+
+    func products() async throws(PurchaseError) -> [StoreProduct] { [] }
+    func ownedProducts() async -> [OwnedProduct] { [] }
+    func purchase(
+        _ id: ProductID, options: PurchaseOptions, confirmation: PurchaseConfirmation
+    ) async throws(PurchaseError) -> PurchaseOutcome {
+        asked.withLock { $0.append(options) }
+        return .cancelled
+    }
+    func restorePurchases() async throws(PurchaseError) -> RestoreOutcome { .completed }
+    func transactionUpdates() -> AsyncStream<TransactionUpdate> { AsyncStream { _ in } }
+}
+
+/// The app's server, signing whatever it is asked to and remembering what that was.
+private final class Signer: OfferSigning {
+    private let asked = Mutex<[OfferSignatureRequest]>([])
+    var requests: [OfferSignatureRequest] { asked.withLock { $0 } }
+
+    func signature(for request: OfferSignatureRequest) async throws -> String {
+        asked.withLock { $0.append(request) }
+        return "signed"
+    }
+}
 
 /// A store in which everything is owned, to tell the live path from the simulated one
 /// without asking the App Store anything.
@@ -44,7 +76,53 @@ struct StoreLaunchTests {
         #expect(log.events.contains(.standingResolved(owned: [pro])))
     }
 
+    @Test("the app's SIGNER is the live store's: an offer that needs a signature is bought with one")
+    func signerReachesTheLiveStore() async throws {
+        let front = Sells()
+        let signer = Signer()
+        let launch = StoreLaunch.make(
+            catalogue: catalogue, offerSigner: signer, live: { _, _ in front }, arguments: [], environment: [:])
+        #expect(try await launch.store.purchase(monthly, options: PurchaseOptions(offer: .introductoryOverride)) == .cancelled)
+        #expect(signer.requests.map(\.kind) == [.introductoryOverride])
+        #expect(front.options.map(\.signature) == ["signed"])
+    }
+
+    @Test("with NO signer, an offer that needs a signature buys nothing, and a plain purchase is untouched")
+    func noSigner() async throws {
+        let front = Sells()
+        let launch = StoreLaunch.make(catalogue: catalogue, live: { _, _ in front }, arguments: [], environment: [:])
+        await #expect(throws: PurchaseError.offerNotSigned) {
+            try await launch.store.purchase(monthly, options: PurchaseOptions(offer: .introductoryOverride))
+        }
+        #expect(front.options.isEmpty)
+        #expect(try await launch.store.purchase(monthly) == .cancelled)
+        #expect(front.options.map(\.signature) == [nil])
+    }
+
     #if DEBUG
+    @Test("the app's signer is the SIMULATED store's too: a scenario's offers can be bought as the App Store's are")
+    func signerReachesTheSimulatedStore() async throws {
+        let signer = Signer()
+        let launch = StoreLaunch.make(
+            catalogue: catalogue, offerSigner: signer, arguments: ["App", "-PurchaseScenario", "intro=used; lag=0"], environment: [:])
+        #expect(launch.isSimulated)
+        guard case let .subscribed(held) = try await launch.store.purchase(monthly, options: PurchaseOptions(offer: .introductoryOverride))
+        else {
+            Issue.record("expected a subscription")
+            return
+        }
+        #expect(held.offer?.kind == .introductory)
+        #expect(signer.requests.map(\.product) == [monthly])
+        #expect(launch.simulated?.lastPurchaseOptions?.signature == "signed")
+
+        let unsigned = StoreLaunch.make(
+            catalogue: catalogue, arguments: ["App", "-PurchaseScenario", "intro=used"], environment: [:])
+        await #expect(throws: PurchaseError.offerNotSigned) {
+            try await unsigned.store.purchase(monthly, options: PurchaseOptions(offer: .introductoryOverride))
+        }
+        #expect(unsigned.simulated?.lastPurchaseOptions == nil)
+    }
+
     @Test("a scenario chooses a SIMULATED store and what it starts with, by argument or by environment")
     func scenario() async {
         let byArgument = StoreLaunch.make(
@@ -78,6 +156,8 @@ struct StoreLaunchTests {
             catalogue: catalogue, live: { _, _ in OwnsPro() },
             arguments: ["App", "-PurchaseScenario", "owns=nothing-that-parses!!"], environment: ["PURCHASE_SCENARIO": "owns=pro"])
         #expect(!launch.isSimulated)
+        // On the live store, and not merely "not simulated", which in this build is a constant.
+        #expect(await launch.store.knownStanding().access(to: pro).isGranted == true)
         #expect(await StoreLaunch.preview(catalogue: catalogue, scenario: "owns=pro").knownStanding().access(to: pro).isGranted == false)
     }
     #endif

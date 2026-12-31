@@ -197,6 +197,33 @@ struct PurchaseStoreSubscriptionTests {
         #expect(store.pendingApprovals == [Plans.monthly])
     }
 
+    /// A `StoreView` can sell what the app handles itself beside what this store does, and its
+    /// completion hands over every result.
+    @Test("a result for something the catalogue DOES NOT SELL is not this store's: nothing is kept, and nothing waits for ever")
+    func foreignInAppleView() async throws {
+        let foreign: ProductID = "com.example.somebody.elses"
+        await store.start()
+        let before = store.standing
+        await #expect(throws: PurchaseError.productUnavailable) { try await store.takePurchase(.pending, of: foreign) }
+        #expect(store.pendingApprovals.isEmpty)
+        let bought = OwnedProduct(id: foreign, originalPurchaseDate: clock.now)
+        await #expect(throws: PurchaseError.productUnavailable) { try await store.takePurchase(.purchased(bought), of: foreign) }
+        // One of ours handed over under a name that is not: still not this store's to take.
+        let ours = OwnedProduct(id: Plans.monthly, originalPurchaseDate: clock.now, expirationDate: clock.now.addingTimeInterval(60))
+        await #expect(throws: PurchaseError.productUnavailable) { try await store.takePurchase(.purchased(ours), of: foreign) }
+        #expect(try await store.takePurchase(.cancelled, of: foreign) == .cancelled)
+        #expect(store.standing == before)
+        #expect(group.isActive == false)
+        #expect(store.activity == .idle)
+    }
+
+    @Test("a foreign result handed over BEFORE THE STORE HAS STARTED starts nothing: no listener, no read")
+    func foreignBeforeStart() async throws {
+        await #expect(throws: PurchaseError.productUnavailable) { try await store.takePurchase(.pending, of: "com.example.somebody.elses") }
+        #expect(front.listenerCount == 0)
+        #expect(!store.standing.isKnown)
+    }
+
     @Test("a subscription handed back ALREADY OVER in Apple's view bought nothing: a failure, as from purchase()")
     func handedBackInAppleView() async throws {
         await store.start()

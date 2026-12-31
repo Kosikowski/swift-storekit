@@ -26,6 +26,15 @@ final class FakeStoreKitGateway: StoreKitGateway {
         /// Every transaction the account has had in each group.
         var history: [SubscriptionGroupID: [TransactionSnapshot]] = [:]
         var intents: AsyncStream<IntentSnapshot>.Continuation?
+        /// The sources whose streams have ended, or been let go of by whoever read them.
+        var letGo: Set<String> = []
+    }
+
+    /// Which of "updates", "statuses" and "intents" nobody is reading any more.
+    var sourcesLetGo: Set<String> { state.withLock { $0.letGo } }
+
+    private func noteWhenLetGo<Element>(_ continuation: AsyncStream<Element>.Continuation, _ name: String) {
+        continuation.onTermination = { [weak self] _ in self?.state.withLock { _ = $0.letGo.insert(name) } }
     }
 
     let state = Mutex(State())
@@ -111,6 +120,7 @@ final class FakeStoreKitGateway: StoreKitGateway {
     func updates() -> AsyncStream<TransactionSnapshot> {
         let (stream, continuation) = AsyncStream<TransactionSnapshot>.makeStream()
         state.withLock { $0.updates = continuation }
+        noteWhenLetGo(continuation, "updates")
         return stream
     }
 
@@ -133,6 +143,7 @@ final class FakeStoreKitGateway: StoreKitGateway {
     func purchaseIntents() -> AsyncStream<IntentSnapshot> {
         let (stream, continuation) = AsyncStream<IntentSnapshot>.makeStream()
         state.withLock { $0.intents = continuation }
+        noteWhenLetGo(continuation, "intents")
         return stream
     }
 
@@ -143,6 +154,7 @@ final class FakeStoreKitGateway: StoreKitGateway {
     func statusUpdates() -> AsyncStream<StatusSnapshot> {
         let (stream, continuation) = AsyncStream<StatusSnapshot>.makeStream()
         state.withLock { $0.statusUpdates = continuation }
+        noteWhenLetGo(continuation, "statuses")
         return stream
     }
 }

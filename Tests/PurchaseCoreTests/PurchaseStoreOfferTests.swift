@@ -474,6 +474,67 @@ struct PurchaseStoreOfferTests {
     /// Measured, right after a lapse: StoreKit handed back the old transaction, and the
     /// override asked for looked applied, because that transaction had been bought with the
     /// introductory offer a month before.
+    // MARK: - Forgetting
+
+    /// The debug panel's "Forget every purchase": the simulated store wiped, and the app's
+    /// store with it.
+    @Test("the simulated store WIPED, reading again is not enough; forgetting clears what only the store remembered")
+    func forgetting() async throws {
+        front.behaviour.listsPurchasesAfterReads = 5
+        await store.start()
+        await store.loadProducts()
+        try await store.purchase(Offers.monthly)
+        front.behaviour.purchases[Offers.premium] = .pending
+        #expect(try await store.purchase(Offers.premium) == .pending)
+        front.requestPurchase(Offers.yearly)
+        #expect(await waitUntil { !store.requestedPurchases.isEmpty })
+
+        front.reset()
+        await store.refresh()
+        // Still believed, still waiting, still used: the wiped store says none of it.
+        #expect(group.isActive == true)
+        #expect(store.pendingApprovals == [Offers.premium])
+        #expect(store.introductoryOffer(for: Offers.monthly) == .ineligible)
+
+        await store.forgetWhatTheStoreDoesNotSay()
+        #expect(group == SubscriptionStanding.none)
+        #expect(store.pendingApprovals.isEmpty)
+        #expect(store.requestedPurchases.isEmpty)
+        #expect(store.introductoryOffer(for: Offers.monthly) == .eligible(Offers.introductory))
+        #expect(store.introductoryOffer(for: Offers.yearly) == .eligible(Offers.yearlyIntroductory))
+        #expect(store.productLoad == .loaded)
+        #expect(store.activity == .idle)
+
+        // And it is a store that works: bought again, the introductory offer is applied again.
+        front.behaviour.purchases = [:]
+        guard case let .subscribed(held) = try await store.purchase(Offers.monthly) else {
+            Issue.record("expected subscribed")
+            return
+        }
+        #expect(held.offer?.kind == .introductory)
+        #expect(store.introductoryOffer(for: Offers.monthly) == .ineligible)
+    }
+
+    @Test("forgetting with NOTHING remembered changes nothing, and does not go for prices nobody asked for")
+    func forgettingNothing() async {
+        await store.start()
+        let before = store.standing
+        await store.forgetWhatTheStoreDoesNotSay()
+        #expect(store.standing == before)
+        #expect(store.productLoad == .notLoaded)
+        #expect(store.introductoryOffer(for: Offers.monthly) == .unknown)
+    }
+
+    @Test("forgetting what was owned at launch forgets nothing of it: the store behind still says it")
+    func forgettingKeepsWhatIsListed() async throws {
+        let monthly = lapsedMonthly(winBack: []).with(state: .subscribed, ends: clock.now.addingTimeInterval(86_400))
+        front.seedSubscription(monthly)
+        await store.start()
+        await store.forgetWhatTheStoreDoesNotSay()
+        #expect(group.isActive == true)
+        #expect(group.current?.product == Offers.monthly)
+    }
+
     @Test("a subscription handed back ALREADY OVER bought nothing: a failure, not 'subscribed', and nothing is held")
     func handedBackOver() async throws {
         try await lapsed()
@@ -534,4 +595,16 @@ private struct Sells: ProductPurchasing {
     }
 }
 
+#endif
+
+#if DEBUG
+extension HeldSubscription {
+    /// The same subscription in another state, to another end.
+    fileprivate func with(state: State, ends: Date) -> HeldSubscription {
+        HeldSubscription(
+            product: product, group: group, ownership: ownership, state: state, firstSubscribed: firstSubscribed,
+            periodStarted: periodStarted, periodEnds: ends, offer: offer, renewal: Renewal(willRenew: true, nextProduct: product),
+            transactionID: transactionID)
+    }
+}
 #endif

@@ -49,7 +49,7 @@ Core imports no Apple framework beyond Foundation and Observation. That is not t
 
 ## Layers inside Core
 
-Core is one target, so that an app writes one `import`. Its layers are named in each file's banner instead, and `ci/layers.sh` (part of `make check`) fails the build if a file reaches outwards:
+Core is one target, so that an app writes one `import`. Its layers are named in each file's banner instead, and `ci/layers.sh` (part of `make check`, and itself tested by `ci/layers-test.sh`) fails the build if a file reaches outwards, in whatever folder under Core it sits:
 
 | Layer | May not mention | Contents |
 |---|---|---|

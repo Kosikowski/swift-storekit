@@ -68,7 +68,7 @@ The import itself never needs a guard. `ManualClock`, `waitUntil`, `RecordingPur
 
 A release run also needs testability switched back on wherever a test uses `@testable import`: `-Xswiftc -enable-testing` for SwiftPM, `ENABLE_TESTABILITY = YES` on the Release configuration for an Xcode test plan.
 
-This package's own suite is guarded the same way, and `make check` runs it in release (`make release-tests`) to keep that true. So that the release run is not only the easy half, a few tests of `PurchaseStore` itself — a cancelled caller, single-flight, a trial running out — run against a small store front that lives in `Tests/`, where nothing ships and so nothing needs a guard. If your release job matters to you, do the same: a stub of your own costs fifty lines.
+This package's own suite is guarded the same way, and `make check` runs it in release (`make release-tests`) to keep that true. So that the release run is not only the easy half, tests of `PurchaseStore` itself — a cancelled caller, single-flight, a trial running out, and the whole of buying: holds, a purchase handed back, signing, the status deciding over the listing, the doubt at a renewal — run against small store fronts that live in `Tests/`, where nothing ships and so nothing needs a guard. If your release job matters to you, do the same: a stub of your own costs fifty lines.
 
 ## The simulated store in a unit test
 
@@ -218,7 +218,7 @@ private func session() throws -> SKTestSession {
 | | macOS 26.6 | iOS 27.0 simulator |
 |---|---|---|
 | A restore under `disableDialogs` | `completed` | `completed` |
-| An **interrupted purchase** (`interruptedPurchasesEnabled`, then `resolveIssueForTransaction`) | pending, then unlocks through the updates | `purchase()` throws `StoreKitError.unknown` — a known issue there |
+| An **interrupted purchase** (`interruptedPurchasesEnabled`, then `resolveIssueForTransaction`) | pending, then unlocks through the updates | In the iOS 27.0 simulator `purchase()` threw `StoreKitError.unknown`; in the 27.3 one it is pending and unlocks, as on the Mac `[ran]` — a known issue there |
 | Ask to Buy **declined** | nothing arrives; the purchase stays pending for the session | the decline is delivered *as a purchase* — a known issue there |
 | A purchase made here, and the updates | not announced: it comes back from `purchase()` | the same |
 | A **cancelled** request for products | **an empty list, not an error**: 0 of 2 | the same |

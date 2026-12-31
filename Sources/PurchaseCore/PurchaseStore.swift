@@ -42,6 +42,16 @@ public final class PurchaseStore: PurchaseStateProviding, PurchaseCommanding {
     @ObservationIgnored private var purchasesWhenPending: [ProductID: Int] = [:]
     /// Non-renewing purchases the updates stream announced: new, whatever was counted since.
     @ObservationIgnored private var announcedNonRenewing: Set<OwnedProduct> = []
+    /// When this store first counted each non-renewing purchase it counts: the distant past
+    /// for what the first read found, the time of the read for what a later one did. In the
+    /// iOS simulator Apple's views announce nothing, so a read is all that tells a purchase
+    /// just made from one made long ago.
+    @ObservationIgnored private var firstCounted: [NonRenewingPurchase: Date] = [:]
+
+    private struct NonRenewingPurchase: Hashable {
+        let product: ProductID
+        let date: Date
+    }
 
     @ObservationIgnored private let catalogueLoader: any ProductCatalogueLoading
     @ObservationIgnored private let ownership: any OwnershipReading
@@ -315,15 +325,19 @@ public final class PurchaseStore: PurchaseStateProviding, PurchaseCommanding {
     ///
     /// - Parameter before: the standing from before the purchase. One read since may
     ///   already count the purchase just made.
+    ///   - madeElsewhere: the purchase was made by one of Apple's views, before this was
+    ///     called, so this store may have heard of it already — announced, or counted by a
+    ///     read made since — and neither makes it one handed back.
     private func refuseIfHandedBack(
-        _ outcome: PurchaseOutcome, asked id: ProductID, before: Standing, announced: Set<OwnedProduct> = []
+        _ outcome: PurchaseOutcome, asked id: ProductID, before: Standing, madeElsewhere: Bool = false
     ) async throws(PurchaseError) {
         guard case let .purchased(owned) = outcome, let entry = catalogue.entry(for: owned.id) else { return }
         let handedBack =
             if entry.subscriptionTerms != nil {
                 owned.expirationDate.map { $0 <= clock.now } ?? false
             } else if entry.nonRenewingTerms != nil {
-                before.purchases(ofNonRenewing: owned.id).contains(owned.purchaseDate) && !announced.contains(owned)
+                before.purchases(ofNonRenewing: owned.id).contains(owned.purchaseDate)
+                    && !(madeElsewhere && (announcedNonRenewing.contains(owned) || countedJustNow(owned)))
             } else {
                 false
             }
@@ -331,6 +345,15 @@ public final class PurchaseStore: PurchaseStateProviding, PurchaseCommanding {
         logger.log(.purchaseFailed(id, .system))
         await resolve()
         throw .system
+    }
+
+    /// Whether a read first counted `owned` within `listingGrace`: a purchase one of Apple's
+    /// views has just made, which a read reached before the view handed it over — the app
+    /// became active again as the payment sheet went away, and read. One handed back was
+    /// counted at launch, or long ago.
+    private func countedJustNow(_ owned: OwnedProduct) -> Bool {
+        guard let counted = firstCounted[NonRenewingPurchase(product: owned.id, date: owned.purchaseDate)] else { return false }
+        return clock.now < counted.addingTimeInterval(listingGrace.timeInterval)
     }
 
     /// `options` with the signature its offer needs, from the app's signer. **Nothing is
@@ -386,14 +409,25 @@ public final class PurchaseStore: PurchaseStateProviding, PurchaseCommanding {
     /// A purchase handed back that was not made fails with `system`, as it does from
     /// `purchase(_:options:confirmation:)`.
     ///
+    /// **Something the catalogue does not sell is not this store's**: a view that also sells
+    /// what the app handles itself hands those results over too. A cancellation is a
+    /// cancellation whatever it was of; anything else fails with `productUnavailable`, and
+    /// nothing is kept — a purchase waiting for approval that this store could never see
+    /// approved would wait for ever.
+    ///
     /// - Parameter id: the product the person chose. A subscription that comes back as
     ///   another plan of the same group is a change waiting for the renewal.
     @discardableResult
     public func takePurchase(_ outcome: PurchaseOutcome, of id: ProductID) async throws(PurchaseError) -> PurchaseCompletion {
+        guard catalogue.contains(id) else {
+            if case .cancelled = outcome { return .cancelled }
+            logger.log(.purchaseFailed(id, .productUnavailable))
+            throw .productUnavailable
+        }
         listen()
         // Made before this was called, so perhaps counted already: on the Mac, Apple's views
-        // announce what they sell (spike/README.md, q12).
-        try await refuseIfHandedBack(outcome, asked: id, before: standing, announced: announcedNonRenewing)
+        // announce what they sell (spike/README.md, q12), and anywhere a read can get there first.
+        try await refuseIfHandedBack(outcome, asked: id, before: standing, madeElsewhere: true)
         return await settle(outcome, asked: id)
     }
 
@@ -567,6 +601,7 @@ public final class PurchaseStore: PurchaseStateProviding, PurchaseCommanding {
         // becomes active, and nearly every one of those reads finds what the last found;
         // assigned regardless, each redrew every view that watches this, for nothing.
         let resolved = resolver.standing(owned: listed + held, catalogue: catalogue, asOf: now, subscriptions: subscriptions)
+        noteFirstCounted(in: resolved, at: now)
         if !resolved.saysTheSame(as: standing) { standing = resolved }
         let subscribed = groups.compactMap { group -> ProductID? in
             guard case let .active(current, _) = standing.subscription(in: group) else { return nil }
@@ -585,6 +620,20 @@ public final class PurchaseStore: PurchaseStateProviding, PurchaseCommanding {
         if !settled.isEmpty { pendingApprovals.subtract(settled) }
         logger.log(.standingResolved(owned: Set(standing.ownedProducts.map(\.id) + subscribed)))
         scheduleNextLook()
+    }
+
+    /// Remembers when each non-renewing purchase `resolved` counts was first counted, and
+    /// forgets those it no longer counts. Before the standing is published: what the first
+    /// read finds was there before this store was.
+    private func noteFirstCounted(in resolved: Standing, at now: Date) {
+        var counted: [NonRenewingPurchase: Date] = [:]
+        for entry in catalogue.entries where entry.nonRenewingTerms != nil {
+            for date in resolved.purchases(ofNonRenewing: entry.id) {
+                let purchase = NonRenewingPurchase(product: entry.id, date: date)
+                counted[purchase] = firstCounted[purchase] ?? (standing.isKnown ? now : .distantPast)
+            }
+        }
+        firstCounted = counted
     }
 
     /// Two things change by themselves, with no transaction to announce them: a trial
@@ -657,6 +706,30 @@ public final class PurchaseStore: PurchaseStateProviding, PurchaseCommanding {
 
     public func dismissRequestedPurchase(_ request: RequestedPurchase) {
         requestedPurchases.removeAll { $0 == request }
+    }
+
+    /// Forgets everything this store remembers that the store behind it does not say, and
+    /// reads again: what waits for approval, what was asked for outside the app, what is
+    /// held and not yet listed, and which introductory offers were seen used.
+    ///
+    /// **For the debug panel's "Forget every purchase", and nothing an app can call.** The
+    /// real account never forgets, so there is nothing for this to mean against the App
+    /// Store; a simulated one emptied behind a store that still remembered left "waiting
+    /// for approval" on screen with nothing left to approve, and an introductory offer
+    /// "used" by an account that had just been wiped.
+    package func forgetWhatTheStoreDoesNotSay() async {
+        pendingApprovals = []
+        purchasesWhenPending = [:]
+        requestedPurchases = []
+        announcedNonRenewing = []
+        firstCounted = [:]
+        unlisted = UnlistedPurchases()
+        usedIntroductoryOffer = []
+        saysEligible = [:]
+        await resolve()
+        // Asked again only if it had been asked: prices, and eligibility beside them, are
+        // loaded when a paywall wants them.
+        if productLoad == .loaded { await readIntroductoryEligibility() }
     }
 
     /// Believed for `listingGrace` — and a subscription never beyond the end of the period

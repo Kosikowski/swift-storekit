@@ -132,7 +132,11 @@ An upgrade is immediate: a new transaction for the higher level, and the one lef
 ```swift
 SubscriptionStoreView(groupID: Shop.membership.rawValue)
     .onInAppPurchaseCompletion { product, result in
-        _ = try? await store.takePurchase(result, of: product)
+        do {
+            show(try await store.takePurchase(result, of: product))
+        } catch {
+            show(error)   // `unverified` among them: the person may have been charged
+        }
     }
 ```
 

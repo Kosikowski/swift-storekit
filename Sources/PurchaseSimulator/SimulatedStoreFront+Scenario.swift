@@ -74,7 +74,8 @@ extension SimulatedStoreFront {
                 displayPrice: product.displayPrice, price: product.price, isFamilyShareable: product.isFamilyShareable,
                 subscription: StoreProduct.Subscription(
                     group: subscription.group, period: subscription.period, introductoryOffer: introductory,
-                    promotionalOffers: promotional, winBackOffers: winBack))
+                    promotionalOffers: promotional, winBackOffers: winBack, billingPlans: subscription.billingPlans,
+                    bundledSubscriptions: subscription.bundledSubscriptions))
         }
         if scenario.introductoryOffer == .used {
             for group in catalogue.subscriptionGroups { useIntroductoryOffer(in: group) }

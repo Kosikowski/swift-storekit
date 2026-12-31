@@ -129,7 +129,7 @@ let package = Package(
         .testTarget(
             name: "PurchaseStoreKitTests", dependencies: ["PurchaseCore", "PurchaseStoreKit"],
             swiftSettings: strict),
-        .testTarget(name: "PurchaseUITests", dependencies: ["PurchaseUI"], swiftSettings: strict),
+        .testTarget(name: "PurchaseUITests", dependencies: ["PurchaseCore", "PurchaseUI"], swiftSettings: strict),
         // Every module an app can import, beside StoreKit and SwiftUI, and nothing
         // `@testable`: a public name StoreKit also has, or a public type an app cannot
         // make, fails this target's build and not an app's.

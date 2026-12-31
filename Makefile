@@ -8,7 +8,7 @@ XCODEBUILD ?= xcodebuild
 TEST_TIMEOUT ?= 1200
 ALARM = perl -e 'alarm shift; exec @ARGV' $(TEST_TIMEOUT)
 
-.PHONY: test release-tests core ios catalyst layers release-check stress integration integration-ios ui-tests demo check
+.PHONY: test release-tests core ios catalyst layers layers-test release-check release-check-refusals stress integration integration-ios ui-tests demo check
 
 ## Everything that decides anything. Offline, no test host, no StoreKit: the store is
 ## simulated, and the clock moves only when a test moves it.
@@ -47,11 +47,22 @@ catalyst:
 layers:
 	./ci/layers.sh
 
+## A check that prints "clean" is only worth something if it would have said otherwise, and
+## this one twice passed a spelling it had not thought of. Thirty-odd small trees: the clean
+## ones must pass, and each violation must fail and say why.
+layers-test:
+	./ci/layers-test.sh
+
 ## The simulated store hands out purchases for nothing. It must not be in a release
 ## build at all — absent, not disabled — and this proves it is not. A package plugin
 ## (Plugins/ReleaseCheck), so it is also in Xcode's menu for the package.
 release-check:
 	$(SWIFT) package release-check
+
+## And that it refuses what it cannot check: an argument it does not know (`--app=/path` was
+## taken for none, and the package checked in the app's place), and a file `nm` cannot read.
+release-check-refusals:
+	SWIFT="$(SWIFT)" ./ci/release-check-refusals.sh
 
 ## Races rarely show on the first run. Ten in a row, stopping at the first failure.
 stress:
@@ -124,4 +135,4 @@ demo:
 	$(XCODEBUILD) build-for-testing -project Demo/Demo.xcodeproj -scheme DemoUI \
 		-destination 'generic/platform=iOS Simulator' -derivedDataPath build/demo-ui-ios -quiet
 
-check: layers test release-tests ios catalyst release-check demo
+check: layers layers-test test release-tests ios catalyst release-check release-check-refusals demo

@@ -274,6 +274,16 @@ extension RealStoreKit {
         /// And two faults the other way about: right on macOS 26.6, wrong in the iOS 27.0
         /// simulator. A *declined* Ask to Buy goes through as a purchase there, and a
         /// purchase with interruptions switched on throws `StoreKitError.unknown`.
+        /// iOS 27.3 and later: measured, an interrupted purchase is pending there, as on the Mac.
+        nonisolated private static var simulatorHasInterruptedPurchases: Bool {
+            ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0))
+        }
+
+        /// After 27.0, where the fault was measured, and so perhaps mended.
+        nonisolated private static var simulatorIsNewerThan27_0: Bool {
+            ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 1, patchVersion: 0))
+        }
+
         nonisolated private static var isTheIOSSimulator: Bool {
             #if os(iOS)
             true
@@ -419,7 +429,7 @@ extension RealStoreKit {
         func habitRefundDoesNotLag() async throws {
             let session = try await session()
             let front = AppStoreFront(catalogue: Self.catalogue())
-            var updates = front.transactionUpdates().makeAsyncIterator()
+            nonisolated(unsafe) var updates = front.transactionUpdates().makeAsyncIterator()
             _ = try await front.purchase(Self.pro, confirmation: .automatic)
             #expect(await waitUntil(timeout: .seconds(10)) { await isListed(Self.pro) })   // the control
             let bought = try #require(session.allTransactions().first { $0.productIdentifier == Self.pro.rawValue })
@@ -427,9 +437,40 @@ extension RealStoreKit {
             // The first thing heard may be the purchase itself: the adapter reads the backlog
             // of unfinished transactions as it subscribes, and that read can catch a purchase
             // in the instant before it is finished. Announced twice, which costs nothing.
-            var heard: TransactionUpdate?
-            repeat { heard = await updates.next() } while heard != nil && heard != .withdrawn(Self.pro)
-            #expect(heard == .withdrawn(Self.pro))
+            //
+            // Listened for in a task, and waited for with a limit. Waited for on this one, a
+            // refund the environment never announced held the test until its time limit, which
+            // ended the process and took the tests after it down too: seen once on the Mac
+            // and once in the iOS simulator, in a dozen runs.
+            let heard = Announced()
+            let listening = Task { @MainActor in
+                while let update = await updates.next() {
+                    if update == .withdrawn(Self.pro) {
+                        heard.withdrawn = true
+                        return
+                    }
+                }
+            }
+            let announced = await waitUntil(timeout: .seconds(30)) { heard.withdrawn }
+            listening.cancel()
+            if !announced {
+                // Decided by StoreKit's own state (D59): the refund is in its records and the
+                // purchase gone from its listing, and it said nothing. Its omission, and
+                // nothing about when a refund that *is* announced leaves the listing.
+                var refunded = false
+                for await result in Transaction.all where result.unsafePayloadValue.productID == Self.pro.rawValue {
+                    if result.unsafePayloadValue.revocationDate != nil { refunded = true }
+                }
+                let gone = await !isListed(Self.pro)
+                if refunded, gone {
+                    withKnownIssue("the test environment made the refund and never announced it", isIntermittent: true) {
+                        Issue.record("no withdrawal on Transaction.updates within 30 seconds of a refund StoreKit has recorded")
+                    }
+                    withExtendedLifetime(session) {}
+                    return
+                }
+            }
+            #expect(announced, "the refund was neither announced nor recorded")
             let stillListed = await isListed(Self.pro)
             print("MEASURED stillListedOnRefund:", stillListed)
             #expect(stillListed == !Measured.listsARefundAtOnce)
@@ -534,7 +575,15 @@ extension RealStoreKit {
             session.interruptedPurchasesEnabled = true
             let store = store()
             await store.start()
-            try await withKnownIssue("in the iOS 27.0 simulator an interrupted purchase throws StoreKitError.unknown") {
+            // The runtime's fault, and by the runtime's version: the iOS 27.0 simulator threw,
+            // and the 27.3 one does what the Mac does. So from 27.3 nothing is excused — the
+            // purchase must be pending and must unlock — on 27.0 the fault is insisted on, and
+            // only between the two, where nothing was measured, may it go either way.
+            // Insisted on everywhere, the fault's being mended failed this test on every run.
+            try await withKnownIssue(
+                "before iOS 27.3 the simulator threw StoreKitError.unknown for an interrupted purchase",
+                isIntermittent: Self.simulatorIsNewerThan27_0
+            ) {
                 #expect(try await store.purchase(Self.pro) == .pending)
                 #expect(store.standing.access(to: Self.pro) == .none)
                 let waiting = try #require(session.allTransactions().first { $0.productIdentifier == Self.pro.rawValue })
@@ -542,7 +591,7 @@ extension RealStoreKit {
                 #expect(await waitUntil(timeout: .seconds(10)) { store.standing.ownership(of: Self.pro) != nil })
                 #expect(store.pendingApprovals.isEmpty)
             } when: {
-                Self.isTheIOSSimulator
+                Self.isTheIOSSimulator && !Self.simulatorHasInterruptedPurchases
             } matching: { issue in
                 (issue.error as? PurchaseError) == .unknown(typeName: "StoreKitError.unknown")
             }
@@ -610,4 +659,10 @@ extension RealStoreKit {
             withExtendedLifetime(session) {}
         }
     }
+}
+
+/// Whether a withdrawal was heard, for a test to wait on.
+@MainActor
+private final class Announced {
+    var withdrawn = false
 }

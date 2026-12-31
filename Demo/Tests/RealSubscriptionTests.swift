@@ -38,6 +38,12 @@ extension RealStoreKit {
             static let announcesASubscriptionBoughtHere = RealStoreKit.builtWithXcode27
             /// macOS 26.6: not listed while in billing retry, as Apple documents.
             static let listsBillingRetry = false
+            /// macOS 26.6 with Xcode 27.0: the plan held, bought again with auto-renew switched
+            /// off, comes back as the transaction already held, and **auto-renew stays off**:
+            /// buying is not resubscribing. Switching it back on is Manage Subscriptions'.
+            static let rebuyHandsBackThePlanHeld = true
+            static let rebuySwitchesAutoRenewOn = false
+            static let canSwitchAutoRenewOff = true
             #else
             /// iOS 27.0 simulator.
             static let listsASubscriptionLate: Bool? = false
@@ -45,6 +51,14 @@ extension RealStoreKit {
             /// iOS 27.0 simulator: a renewal transaction arrives for a failed charge, and is
             /// listed while the status says billing retry.
             static let listsBillingRetry = true
+            /// iOS 27.3 simulator: **not measurable**. `disableAutoRenewForTransaction` does
+            /// nothing there — neither the session's own record of the transaction nor
+            /// StoreKit's status says auto-renew is off, ten seconds on — so there is no plan
+            /// with auto-renew off to buy again. Should a later simulator switch it off, the
+            /// values below are then held to: the Mac's.
+            static let rebuyHandsBackThePlanHeld = true
+            static let rebuySwitchesAutoRenewOn = false
+            static let canSwitchAutoRenewOff = false
             #endif
         }
 
@@ -60,6 +74,58 @@ extension RealStoreKit {
             session.clearTransactions()
             session.timeRate = rate
             return session
+        }
+
+        /// **What every test in this file starts with.** A session in which StoreKit itself says
+        /// nobody has a membership yet.
+        ///
+        /// Not the offer tests (RealOfferTests.swift): asking StoreKit for the group's status
+        /// before the first purchase changed what they measure. With it, StoreKit stopped
+        /// keeping its first answer about the introductory offer (D46), in three runs of three;
+        /// those tests keep the plain `session()`, and were never seen to meet a leftover.
+        ///
+        /// The test environment is one, and outlives a test: a subscription renewing every ten
+        /// seconds in the test before was seen to arrive after the reset — the next test's
+        /// first purchase was then an upgrade of it, dated from it, and its downgrade came back
+        /// as the leftover plan. `clearTransactions` returns before that is so; this waits
+        /// until it is, clearing again if something lands meanwhile.
+        func cleanSession(rate: SKTestSession.TimeRate = .realTime) async throws -> SKTestSession {
+            let session = try self.session(rate: rate)
+            for _ in 0..<3 {
+                if await waitUntil(timeout: .seconds(5), { await self.storeKitHoldsNoMembership() }) {
+                    // And still so a moment later: a renewal on its way has had time to land.
+                    try await Task.sleep(for: .milliseconds(500))
+                    if await storeKitHoldsNoMembership() { return session }
+                }
+                session.clearTransactions()
+            }
+            #expect(await storeKitHoldsNoMembership(), "the test environment still holds a membership from the test before")
+            return session
+        }
+
+        private func storeKitHoldsNoMembership() async -> Bool {
+            guard let statuses = try? await Product.SubscriptionInfo.status(for: Shop.membership.rawValue) else { return false }
+            return statuses.isEmpty
+        }
+
+        /// Whether StoreKit's listing has anything of the membership: asked apart from the
+        /// status, because the two let go a moment apart, as they catch up a moment apart.
+        private func storeKitListsAMembership() async -> Bool {
+            for await result in Transaction.currentEntitlements
+            where result.unsafePayloadValue.subscriptionGroupID == Shop.membership.rawValue {
+                return true
+            }
+            return false
+        }
+
+        /// Whether the membership StoreKit holds began before this test did: its transaction
+        /// is not its group's first. Something the test before left behind.
+        private func storeKitHoldsALeftover() async -> Bool {
+            let statuses = (try? await Product.SubscriptionInfo.status(for: Shop.membership.rawValue)) ?? []
+            return statuses.contains { status in
+                let transaction = status.transaction.unsafePayloadValue
+                return transaction.purchaseDate > transaction.originalPurchaseDate
+            }
         }
 
         var front: AppStoreFront { AppStoreFront(catalogue: Shop.catalogue) }
@@ -127,7 +193,7 @@ extension RealStoreKit {
 
         @Test("a subscription bought is subscribed at once, and the introductory offer is what the status says it was bought with")
         func bought() async throws {
-            let session = try session()
+            let session = try await cleanSession()
             let store = store()
             await store.start()
             guard case let .subscribed(held) = try await store.purchase(Shop.monthly) else {
@@ -151,7 +217,7 @@ extension RealStoreKit {
         /// what this is here to survive. Every read the store makes is in the log.
         @Test("through two renewals the member is never locked out, at any read")
         func renewals() async throws {
-            let session = try session(rate: .oneRenewalEveryTenSeconds)
+            let session = try await cleanSession(rate: .oneRenewalEveryTenSeconds)
             let logger = RecordingPurchaseLogger()
             let store = store(logger: logger)
             await store.start()
@@ -171,7 +237,7 @@ extension RealStoreKit {
 
         @Test("switched off, it lapses at the end of its period, and the store sees it with nothing announced")
         func lapses() async throws {
-            let session = try session(rate: .oneRenewalEveryTenSeconds)
+            let session = try await cleanSession(rate: .oneRenewalEveryTenSeconds)
             let store = store()
             await store.start()
             try await store.purchase(Shop.monthly)
@@ -187,7 +253,7 @@ extension RealStoreKit {
         /// listed. The status decides, and billing retry is not access.
         @Test("a failed charge with no grace period is BILLING RETRY: said, and not access, on both platforms")
         func billingRetry() async throws {
-            let session = try session(rate: .oneRenewalEveryTenSeconds)
+            let session = try await cleanSession(rate: .oneRenewalEveryTenSeconds)
             session.shouldEnterBillingRetryOnRenewal = true
             let store = store()
             await store.start()
@@ -214,7 +280,7 @@ extension RealStoreKit {
 
         @Test("a failed charge WITH a grace period is still access, in the grace period")
         func gracePeriod() async throws {
-            let session = try session(rate: .oneRenewalEveryTenSeconds)
+            let session = try await cleanSession(rate: .oneRenewalEveryTenSeconds)
             session.shouldEnterBillingRetryOnRenewal = true
             session.billingGracePeriodIsEnabled = true
             let store = store()
@@ -253,7 +319,7 @@ extension RealStoreKit {
 
         @Test("a DOWNGRADE is a plan change waiting for the renewal; an UPGRADE is at once")
         func planChanges() async throws {
-            let session = try session()
+            let session = try await cleanSession()
             let store = store()
             await store.start()
             try await store.purchase(Shop.plus)
@@ -276,17 +342,58 @@ extension RealStoreKit {
 
         // MARK: - Habits, held to the simulated store
 
+        /// Why the listing-lag habit below waits before it buys. It failed once in a dozen runs
+        /// on the Mac — listed at once, where the Mac lists late — and the cause was neither a
+        /// leftover nor chance. Measured, in every run of five: from a clean environment, with
+        /// nothing listed and a transaction all its own, **a purchase made within a second of
+        /// the purchase before is listed at once; two seconds after it, and five, ten and
+        /// twenty, it is listed late.** So the habit is of a purchase made by itself, which is
+        /// how a person makes one, and what the test before happened to do decided the rest.
+        @Test("HABIT: a purchase made within a second of another is listed AT ONCE; by itself, late — where the Mac lists late at all")
+        func habitListingLagGoesByThePurchaseBefore() async throws {
+            var listedAtOnce: [String: Bool] = [:]
+            for (name, pause) in [("by itself", 3.0), ("straight after another", 0.0), ("two seconds after another", 2.0)] {
+                let session = try await cleanSession()
+                try await Task.sleep(for: .seconds(pause))
+                let listedBefore = await storeKitListsAMembership()
+                #expect(!listedBefore, "the listing was not clean before the purchase \(name)")
+                guard case let .purchased(owned) = try await front.purchase(Shop.monthly, confirmation: .automatic) else {
+                    Issue.record("expected the purchase to go through")
+                    return
+                }
+                #expect(owned.purchaseDate == owned.originalPurchaseDate, "the purchase \(name) was not a subscription of its own")
+                listedAtOnce[name] = await isListed(Shop.monthly)
+                withExtendedLifetime(session) {}
+            }
+            print("MEASURED listedAtOnceByThePurchaseBefore:", listedAtOnce.sorted { $0.key < $1.key })
+            // Only where a purchase is listed late at all: the Mac, with Xcode 27.
+            if Measured.listsASubscriptionLate == true {
+                #expect(listedAtOnce["by itself"] == false)
+                #expect(listedAtOnce["straight after another"] == true)
+                #expect(listedAtOnce["two seconds after another"] == false)
+            }
+            // So that the test after this one, whatever it is, does not buy straight after it.
+            try await Task.sleep(for: .seconds(3))
+        }
+
         @Test("HABIT: is a subscription listed the moment purchase() returns?")
         func habitListingLag() async throws {
-            let session = try session()
-            guard case .purchased = try await front.purchase(Shop.monthly, confirmation: .automatic) else {
+            let session = try await cleanSession()
+            // By itself: a purchase within a second of another is listed at once, whatever the
+            // OS (`habitListingLagGoesByThePurchaseBefore`), and the test before may have bought.
+            try await Task.sleep(for: .seconds(3))
+            let listedBefore = await storeKitListsAMembership()
+            guard case let .purchased(owned) = try await front.purchase(Shop.monthly, confirmation: .automatic) else {
                 Issue.record("expected the purchase to go through")
                 return
             }
             let listedAtOnce = await isListed(Shop.monthly)
-            print("MEASURED subscriptionListedAtOnce:", listedAtOnce)
+            print(
+                "MEASURED subscriptionListedAtOnce:", listedAtOnce, "listedBeforeThePurchase:", listedBefore,
+                "isOriginal:", owned.purchaseDate == owned.originalPurchaseDate)
             if let late = Measured.listsASubscriptionLate {
-                #expect(listedAtOnce == !late)
+                let says = await storeKitSays()
+                #expect(listedAtOnce == !late, "StoreKit says \(says)")
             }
             #expect(await waitUntil(timeout: .seconds(10)) { await isListed(Shop.monthly) })
             withExtendedLifetime(session) {}
@@ -294,7 +401,7 @@ extension RealStoreKit {
 
         @Test("HABIT: is a subscription bought here also announced on the updates?")
         func habitBoughtHereAnnounced() async throws {
-            let session = try session()
+            let session = try await cleanSession()
             let heard = Heard()
             let listening = Task {
                 for await result in Transaction.updates { heard.product = result.unsafePayloadValue.productID }
@@ -312,7 +419,7 @@ extension RealStoreKit {
 
         @Test("HABIT: is a subscription in billing retry listed?")
         func habitBillingRetryListing() async throws {
-            let session = try session(rate: .oneRenewalEveryTenSeconds)
+            let session = try await cleanSession(rate: .oneRenewalEveryTenSeconds)
             session.shouldEnterBillingRetryOnRenewal = true
             _ = try await front.purchase(Shop.monthly, confirmation: .automatic)
             let retried = await waitUntil(timeout: .seconds(25)) {
@@ -343,9 +450,20 @@ extension RealStoreKit {
         /// second of subscribing).
         @Test("HABIT: a downgrade comes back from purchase() as a success, with the plan already held")
         func habitDowngradeReturnsHeld() async throws {
-            let session = try session()
+            let session = try await cleanSession()
             _ = try await front.purchase(Shop.plus, confirmation: .automatic)
             #expect(await waitUntil(timeout: .seconds(10)) { await isListed(Shop.plus) })
+            // Decided by StoreKit's own state (D59): if what it holds began before this test,
+            // the purchase above was an upgrade of the test before's subscription, and what
+            // comes back from a "downgrade" now is that subscription's business, not this habit's.
+            if await storeKitHoldsALeftover() {
+                let says = await storeKitSays()
+                withKnownIssue("the test environment kept a subscription from the test before, so there is no clean plan to downgrade from", isIntermittent: true) {
+                    Issue.record("StoreKit says \(says)")
+                }
+                withExtendedLifetime(session) {}
+                return
+            }
             guard case let .purchased(owned) = try await front.purchase(Shop.monthly, confirmation: .automatic) else {
                 Issue.record("expected a success")
                 return
@@ -356,7 +474,13 @@ extension RealStoreKit {
             // scheduled the change: the returned transaction was the environment's, and the
             // habit stood. The plan changed at once is a change of habit, and fails.
             #if os(macOS)
-            if owned.id == Shop.monthly, try await storeKitScheduledTheDowngrade() {
+            // The status is given a moment to name the plan to come: it catches up with a
+            // purchase a moment after `purchase()` returns, as the listing does.
+            var scheduled = false
+            if owned.id == Shop.monthly {
+                scheduled = await waitUntil(timeout: .seconds(10)) { (try? await storeKitScheduledTheDowngrade()) == true }
+            }
+            if owned.id == Shop.monthly, scheduled {
                 withKnownIssue("a downgrade came back as the new plan (D37)", isIntermittent: true) {
                     Issue.record("came back as \(owned.id)")
                 }
@@ -364,13 +488,102 @@ extension RealStoreKit {
                 return
             }
             #endif
-            #expect(owned.id == Shop.plus)
+            let says = await storeKitSays()
+            #expect(owned.id == Shop.plus, "came back as \(owned.id); StoreKit says \(says)")
             withExtendedLifetime(session) {}
+        }
+
+        /// What the simulated store does when the plan already held is bought again with
+        /// auto-renew switched off, held to the real thing.
+        @Test("HABIT: the plan held, bought again with auto-renew switched off — is it handed back, and is auto-renew on again?")
+        func habitRebuyWithAutoRenewOff() async throws {
+            let session = try await cleanSession()
+            guard case let .purchased(first) = try await front.purchase(Shop.monthly, confirmation: .automatic) else {
+                Issue.record("expected the purchase to go through")
+                return
+            }
+            #expect(await waitUntil(timeout: .seconds(10)) { await isListed(Shop.monthly) })
+            // Whether it will renew, by the test session's own record of the transaction: the
+            // status says so too on the Mac, and in the iOS simulator says nothing until the
+            // renewal, so the record is what both can be asked.
+            let renews = { () -> Bool? in
+                session.allTransactions().filter { $0.productIdentifier == Shop.monthly.rawValue }
+                    .max { $0.identifier < $1.identifier }?.autoRenewingEnabled
+            }
+            let transaction = try #require(session.allTransactions().first { $0.productIdentifier == Shop.monthly.rawValue })
+            #expect(renews() == true)
+            try session.disableAutoRenewForTransaction(identifier: transaction.identifier)
+            let switchedOff = await waitUntil(timeout: .seconds(10)) { renews() == false }
+            // Decided by the environment's own record (D59). In the iOS 27.3 simulator
+            // `disableAutoRenewForTransaction` does nothing: ten seconds on, the session's own
+            // transaction still renews, and so does StoreKit's status. There is then no plan
+            // with auto-renew off to buy again, and nothing to measure — on that OS only.
+            if !switchedOff, renews() == true, !Measured.canSwitchAutoRenewOff {
+                withKnownIssue("the iOS simulator's test session does not switch auto-renew off, so buying again with it off cannot be measured there") {
+                    Issue.record("the session's own record still renews ten seconds after auto-renew was switched off")
+                }
+                withExtendedLifetime(session) {}
+                return
+            }
+            #expect(switchedOff, "the session never recorded auto-renew as off")
+            guard case let .purchased(again) = try await front.purchase(Shop.monthly, confirmation: .automatic) else {
+                Issue.record("expected a success")
+                return
+            }
+            // Given a moment: a change of renewal status has been seen to arrive late.
+            let switchedOn = await waitUntil(timeout: .seconds(5)) { renews() == true }
+            let handedBack = again.purchaseDate == first.purchaseDate
+            let statuses = (try? await Product.SubscriptionInfo.status(for: Shop.membership.rawValue)) ?? []
+            let statusSays = statuses.first?.renewalInfo.unsafePayloadValue.willAutoRenew
+            print(
+                "MEASURED rebuyWithAutoRenewOff handedBack:", handedBack, "autoRenewOnAgain:", switchedOn,
+                "statusSaysWillRenew:", String(describing: statusSays))
+            #expect(handedBack == Measured.rebuyHandsBackThePlanHeld)
+            #expect(switchedOn == Measured.rebuySwitchesAutoRenewOn)
+            withExtendedLifetime(session) {}
+        }
+
+        /// A probe of why `cleanSession()` is needed. The environment is one, and outlives a
+        /// test; this asks, of a subscription renewing every ten seconds, whether a reset is
+        /// over when it returns — and, where it is not, what the next test would see.
+        ///
+        /// **It has not caught one**: 0 of 4 on the Mac and 0 of 4 in the iOS simulator. The
+        /// leftover was seen for certain once, in StoreKit's own words, when the downgrade
+        /// habit failed ("Currently subscribed: …plus, renewed true", in a test that had only
+        /// just bought it); whatever leaves it, this alone does not. Kept, with what it
+        /// measured printed, for the day it does.
+        @Test("CANARY: does a reset return before StoreKit has let go of a subscription that is renewing?")
+        func canaryResetLeavesALeftover() async throws {
+            var leftovers = 0
+            var listedAtOnceOverALeftover = 0
+            let attempts = 2
+            for _ in 0..<attempts {
+                let renewing = try await cleanSession(rate: .oneRenewalEveryTenSeconds)
+                _ = try await front.purchase(Shop.monthly, confirmation: .automatic)
+                // Until it has renewed once, so that a renewal is on its way at any moment.
+                _ = await waitUntil(timeout: .seconds(25)) { await storeKitHoldsALeftover() }
+                withExtendedLifetime(renewing) {}
+                // What the next test does: a plain reset, and at once a purchase.
+                let next = try session()
+                let stillHeld = await !storeKitHoldsNoMembership()
+                if stillHeld {
+                    leftovers += 1
+                    _ = try? await front.purchase(Shop.monthly, confirmation: .automatic)
+                    if await isListed(Shop.monthly) { listedAtOnceOverALeftover += 1 }
+                }
+                withExtendedLifetime(next) {}
+            }
+            print("MEASURED resetLeftALeftover:", leftovers, "of", attempts, "listedAtOnceOverIt:", listedAtOnceOverALeftover)
+            // Nothing is insisted on about how often: it is a race, and the environment's. What
+            // is insisted on is that a clean session is clean, which is what the tests rest on.
+            let clean = try await cleanSession()
+            #expect(await storeKitHoldsNoMembership())
+            withExtendedLifetime(clean) {}
         }
 
         @Test("CANARY: real StoreKit answers a status read from a cancelled task with an EMPTY array")
         func canaryCancelledStatusRead() async throws {
-            let session = try session()
+            let session = try await cleanSession()
             _ = try await front.purchase(Shop.monthly, confirmation: .automatic)
             #expect(await waitUntil(timeout: .seconds(10)) {
                 ((try? await Product.SubscriptionInfo.status(for: Shop.membership.rawValue)) ?? []).count == 1

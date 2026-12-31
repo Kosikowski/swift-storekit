@@ -81,6 +81,8 @@ struct ServerSigner: OfferSigning {
 
 let store = PurchaseStore(catalogue: Shop.catalogue, front: AppStoreFront(catalogue: Shop.catalogue),
                           offerSigner: ServerSigner())
+// or, with the one-line root: the signer serves whichever store the launch is on
+let launch = StoreLaunch.make(catalogue: Shop.catalogue, offerSigner: ServerSigner())
 try await store.purchase(Shop.monthly, options: PurchaseOptions(offer: .promotional("returning.three")))
 ```
 
@@ -124,10 +126,14 @@ Codes are redeemed in Apple's sheet or the App Store. A custom field for typing 
 With the 27 SDK the sheet also hands the transaction back, and the store takes it as it takes a purchase:
 
 ```swift
-.offerCodeRedemption(isPresented: $redeeming) { result in
-    Task { _ = try? await store.takeRedemption(result) }
+.offerCodeRedemption(options: [], isPresented: $redeeming) { result in
+    Task {
+        do { show(try await store.takeRedemption(result)) } catch { show(error) }
+    }
 }
 ```
+
+The error is one to show, not to swallow: a redemption that does not verify is thrown as `unverified` and left unfinished, and the person may have been charged.
 
 In a Mac Catalyst app, StoreKit's `AppStore.presentOfferCodeRedeemSheet(in:)` throws `[Apple]`. There a code is redeemed in the App Store, and arrives on the updates stream like any other.
 

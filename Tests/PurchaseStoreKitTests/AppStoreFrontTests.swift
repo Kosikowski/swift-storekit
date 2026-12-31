@@ -162,6 +162,113 @@ struct AppStoreFrontTests {
         await #expect(throws: PurchaseError.productUnavailable) { try await front.purchase(foreign, confirmation: .automatic) }
     }
 
+    /// The request is built inside the gateway, and what it refuses it refuses with the
+    /// package's own error: an offer the product does not have, a billing plan this OS
+    /// cannot buy on, a signature missing. Mapped as "something unknown", every one of them
+    /// would reach the app as `unknown("PurchaseCore.PurchaseError")`.
+    @Test(
+        "the package's OWN error, thrown from inside the gateway, crosses as itself",
+        arguments: [
+            PurchaseError.offerRefused(.unknownOffer), .offerRefused(.missingParameters), .unsupported, .network,
+            .unknown(typeName: "Somebody.Else"),
+        ])
+    func ownErrorCrossesAsItself(error: PurchaseError) async {
+        #expect(StoreKitErrorMapping.verdict(for: error) == .failure(error))
+        gateway.state.withLock {
+            $0.purchase = .failure(error)
+            $0.products = .failure(error)
+            $0.sync = error
+        }
+        await #expect(throws: error) { try await front.purchase(pro, confirmation: .automatic) }
+        await #expect(throws: error) { try await front.products() }
+        await #expect(throws: error) { try await front.restorePurchases() }
+        #expect(gateway.finished.isEmpty)
+    }
+
+    /// Apple's views hand over every result, and a `StoreView` may sell what the app
+    /// handles itself. Finishing takes a transaction off the redelivery queue for good.
+    @Test("a purchase RESULT for somebody else's product is not finished, is logged, and is unavailable")
+    func foreignResultLeftAlone() async {
+        await #expect(throws: PurchaseError.productUnavailable) {
+            try await AppStoreFront.outcome(of: .success(gateway.transaction(foreign)), catalogue: catalogue, logger: log)
+        }
+        // Revoked or unverified makes no difference: foreign is decided first.
+        await #expect(throws: PurchaseError.productUnavailable) {
+            try await AppStoreFront.outcome(
+                of: .success(gateway.transaction(foreign, verification: .unverified, isRevoked: true)), catalogue: catalogue,
+                logger: log)
+        }
+        #expect(gateway.finished.isEmpty)
+        #expect(log.events.withLock { $0 } == [.foreignTransactionIgnored(foreign), .foreignTransactionIgnored(foreign)])
+    }
+
+    @Test("a purchase result that does not verify is thrown and NOT finished; one taken back is finished and thrown")
+    func resultsNotAdopted() async {
+        await #expect(throws: PurchaseError.unverified) {
+            try await AppStoreFront.outcome(
+                of: .success(gateway.transaction(pro, verification: .unverified)), catalogue: catalogue, logger: log)
+        }
+        #expect(gateway.finished.isEmpty)
+        await #expect(throws: PurchaseError.revoked) {
+            try await AppStoreFront.outcome(of: .success(gateway.transaction(trial, isRevoked: true)), catalogue: catalogue, logger: log)
+        }
+        #expect(gateway.finished == [trial])
+        #expect(log.events.withLock { $0 } == [.unverifiedTransactionIgnored(pro)])
+    }
+
+    @Test("a diagnosis counts what verifies, what does not and what is somebody else's, each apart")
+    func diagnosisCounts() async {
+        gateway.state.withLock {
+            $0.products = .success([StoreProduct(id: pro, displayName: "Pro", displayPrice: "9.99", price: 9.99)])
+            $0.entitlements = [
+                gateway.transaction(pro), gateway.transaction(trial, verification: .unverified),
+                gateway.transaction(foreign), gateway.transaction(foreign, verification: .unverified),
+                gateway.transaction(trial, isRevoked: true),
+            ]
+        }
+        let diagnosis = await front.diagnose()
+        #expect(diagnosis.requested == [pro, trial])
+        #expect(diagnosis.received == [pro])
+        #expect(diagnosis.catalogueFailure == nil)
+        // A revoked entitlement verifies: whether it counts is the triage's business, not the count's.
+        #expect(diagnosis.verifiedEntitlements == 2)
+        #expect(diagnosis.unverifiedEntitlements == 1)
+        #expect(diagnosis.foreignEntitlements == 2)
+        #expect(diagnosis.environment == "Xcode")
+        #expect(gateway.finished.isEmpty)
+    }
+
+    @Test("a diagnosis of a store that owns nothing and cannot be reached says so, and names no environment")
+    func diagnosisOfNothing() async {
+        gateway.state.withLock { $0.products = .failure(URLError(.notConnectedToInternet)) }
+        let diagnosis = await front.diagnose()
+        #expect(diagnosis.received.isEmpty)
+        #expect(diagnosis.catalogueFailure == .network)
+        #expect(diagnosis.verifiedEntitlements == 0)
+        #expect(diagnosis.unverifiedEntitlements == 0)
+        #expect(diagnosis.foreignEntitlements == 0)
+        #expect(diagnosis.environment == nil)
+    }
+
+    /// Three tasks read StoreKit's three sequences for as long as the stream is read. Left
+    /// running after it, they would go on finishing transactions for a store that had gone.
+    @Test("when nobody reads the updates any more, ALL THREE of StoreKit's sequences are let go of")
+    func letGoWhenUnread() async {
+        do {
+            var updates = front.transactionUpdates().makeAsyncIterator()
+            gateway.deliver(gateway.transaction(pro))
+            #expect(await updates.next()?.productID == pro)
+            #expect(gateway.sourcesLetGo.isEmpty)
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while gateway.sourcesLetGo.count < 3, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
+        #expect(gateway.sourcesLetGo == ["updates", "statuses", "intents"])
+        // And nothing delivered afterwards is finished by a listener that should be gone.
+        gateway.deliver(gateway.transaction(trial))
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(gateway.finished == [pro])
+    }
+
     @Test("a failed purchase is thrown as its kind and nothing else")
     func purchaseFailure() async {
         gateway.state.withLock { $0.purchase = .failure(StoreKitError.networkError(URLError(.notConnectedToInternet))) }

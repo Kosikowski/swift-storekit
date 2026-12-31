@@ -204,7 +204,10 @@ struct PurchaseStoreTests {
         front.behaviour.listsPurchasesAfterReads = 5
         await store.start()
         let completion = try await store.purchase(Shop.pro)
-        guard case let .owned(owned) = completion else { return }
+        guard case let .owned(owned) = completion else {
+            Issue.record("expected the unlock owned, got \(completion)")
+            return
+        }
         front.announceWithoutListing(owned)
         #expect(await waitUntil { logger.events.contains(.transactionUpdated(Shop.pro)) })
         await store.refresh()
@@ -221,8 +224,13 @@ struct PurchaseStoreTests {
         #expect(await waitUntil { store.standing.ownership(of: Shop.pro) != nil })
         #expect(store.standing.ownership(of: Shop.pro) != nil)
         #expect(await waitUntil { clock.sleeperCount == 1 })
+        // The whole of the grace, to the second: nothing here suspends between the clock
+        // moving and the next line, so "still owned at 29 seconds" alone would pass for a
+        // hold of one second too. What the store is waiting for is what says how long.
+        #expect(clock.deadlines == [clock.now.addingTimeInterval(30)])
         clock.advance(by: .seconds(29))
         #expect(store.standing.ownership(of: Shop.pro) != nil)
+        #expect(clock.deadlines == [clock.now.addingTimeInterval(1)])
         clock.advance(by: .seconds(1))
         #expect(await waitUntil { store.standing.access(to: Shop.pro) == .none })
         #expect(store.standing.access(to: Shop.pro) == .none)
@@ -517,6 +525,24 @@ struct PurchaseStoreTests {
 
     // MARK: - Prices
 
+    /// The simulated store answers in the catalogue's order by itself, so only a store that
+    /// answers in another shows whether anything here puts them in order.
+    @Test("prices are put in the CATALOGUE'S order whatever order the store answers in, and what the catalogue lacks is left out")
+    func productsOrdered() async {
+        let stray = StoreProduct(id: "com.example.stray", displayName: "Stray", displayPrice: "$1.00", price: 1)
+        let trial = StoreProduct(id: Shop.trial, displayName: "Trial", displayPrice: "Free", price: 0)
+        let pro = StoreProduct(id: Shop.pro, displayName: "Pro", displayPrice: "$9.99", price: 9.99)
+        let front = SimulatedStoreFront(catalogue: Shop.catalogue, products: [stray, trial, pro, stray], clock: clock)
+        let store = PurchaseStore(catalogue: Shop.catalogue, front: front, clock: clock)
+        await store.loadProducts()
+        #expect(store.products == [pro, trial])
+        // Fewer than the catalogue has: those there are, still in its order.
+        front.productsOnSale = [trial]
+        await store.loadProducts()
+        #expect(store.products == [trial])
+        #expect(store.productLoad == .loaded)
+    }
+
     @Test("prices load separately, in the catalogue's order")
     func loadProducts() async {
         await store.loadProducts()
@@ -646,9 +672,12 @@ struct PurchaseStoreLifetimeTests {
     }
 
     /// The manual clock proves the logic. This proves the re-read actually fires.
-    @Test("on the REAL clock, a trial a third of a second long ends by itself")
+    @Test("on the REAL clock, a trial two seconds long ends by itself")
     func realClock() async throws {
-        let catalogue: Catalogue = [.unlock(Shop.pro), .trial(Shop.trial, of: [Shop.pro], lasting: .milliseconds(300))]
+        // Two seconds, not a third of one: the completion is judged by the real clock after a
+        // read in a task of its own, and on a loaded machine a third of a second had gone by
+        // before it was — "the trial should be running", of a trial already over.
+        let catalogue: Catalogue = [.unlock(Shop.pro), .trial(Shop.trial, of: [Shop.pro], lasting: .seconds(2))]
         let front = SimulatedStoreFront(catalogue: catalogue)
         let store = PurchaseStore(catalogue: catalogue, front: front)
         await store.start()
@@ -657,7 +686,7 @@ struct PurchaseStoreLifetimeTests {
             return
         }
         #expect(store.standing.access(to: Shop.pro) != .none)
-        #expect(await waitUntil(timeout: .seconds(5)) { store.standing.access(to: Shop.pro) == .none })
+        #expect(await waitUntil(timeout: .seconds(20)) { store.standing.access(to: Shop.pro) == .none })
         #expect(store.standing.access(to: Shop.pro) == .none)
     }
 

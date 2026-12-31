@@ -45,7 +45,11 @@ private struct StartPurchaseStore<Store: PurchaseStateProviding & PurchaseComman
     let loadsProducts: Bool
 
     func body(content: Content) -> some View {
-        content.task {
+        // By the store's identity: handed another store — another profile's, another
+        // catalogue's — the task runs again for it. With no `id` it ran once for the view's
+        // life, and a store that replaced the first was never started: its standing stayed
+        // unknown, behind a spinner, until something else happened to ask.
+        content.task(id: ObjectIdentifier(store)) {
             await store.start()
             if loadsProducts { await store.loadProductsIfNeeded() }
         }

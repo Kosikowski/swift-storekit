@@ -196,6 +196,76 @@ struct PurchaseStoreNonRenewingTests {
         #expect(try await store.takePurchase(.purchased(again), of: Seasons.season) == .nonRenewing(doubled))
     }
 
+    /// In the iOS simulator Apple's views announce nothing (q12), and the app reads when it
+    /// becomes active again as the payment sheet goes away (docs/02-getting-started.md): the
+    /// read can count the purchase before the view's completion hands it over.
+    @Test("bought in Apple's view and COUNTED BY A READ before it is handed over, it is time bought and no failure")
+    func countedByAReadInAppleView() async throws {
+        let first = OwnedProduct(id: Seasons.season, originalPurchaseDate: Shop.epoch)
+        front.seed(first)
+        await store.start()
+        clock.advance(by: .seconds(10 * day))
+        // Bought on the front directly, as the view buys: listed, and announced to nobody.
+        guard case let .purchased(again) = try await front.purchase(Seasons.season, confirmation: .automatic) else {
+            Issue.record("expected a purchase")
+            return
+        }
+        front.listUnlisted()
+        await store.refresh()
+        let doubled = NonRenewingPeriod(startedAt: Shop.epoch, endsAt: Shop.epoch.addingTimeInterval(60 * day))
+        #expect(running() == doubled)
+        #expect(try await store.takePurchase(.purchased(again), of: Seasons.season) == .nonRenewing(doubled))
+        // And the one that was there at launch, handed back, is still a failure.
+        await #expect(throws: PurchaseError.system) { try await store.takePurchase(.purchased(first), of: Seasons.season) }
+        #expect(running() == doubled)
+    }
+
+    @Test(
+        "one a read counted is new ONLY FOR A MOMENT: handed over after the listing grace, it was handed back",
+        arguments: [(29, true), (30, false), (3_600, false)])
+    func countedLongAgo(seconds: Int, isNew: Bool) async throws {
+        await store.start()
+        let bought = OwnedProduct(id: Seasons.season, originalPurchaseDate: clock.now)
+        front.seed(bought)
+        await store.refresh()
+        clock.advance(by: .seconds(seconds))
+        // Reading again does not make it new again.
+        await store.refresh()
+        if isNew {
+            #expect(try await store.takePurchase(.purchased(bought), of: Seasons.season)
+                == .nonRenewing(NonRenewingPeriod(startedAt: bought.purchaseDate, endsAt: bought.purchaseDate.addingTimeInterval(30 * day))))
+        } else {
+            await #expect(throws: PurchaseError.system) { try await store.takePurchase(.purchased(bought), of: Seasons.season) }
+        }
+    }
+
+    @Test("a read does not excuse a purchase made HERE: handed back by `purchase()`, one counted a moment ago is still a failure")
+    func countedByAReadThenHandedBackHere() async throws {
+        let bought = OwnedProduct(id: Seasons.season, originalPurchaseDate: Shop.epoch)
+        let store = PurchaseStore(
+            catalogue: Seasons.catalogue, catalogueLoader: front, ownership: front,
+            purchaser: HandsBack(product: bought), restorer: front, observer: front, clock: clock)
+        await store.start()
+        front.seed(bought)
+        await store.refresh()
+        await #expect(throws: PurchaseError.system) { try await store.purchase(Seasons.season) }
+    }
+
+    @Test("a purchase refunded and no longer counted is forgotten: handed over later, it is judged afresh")
+    func refundedThenHandedOver() async throws {
+        await store.start()
+        let bought = OwnedProduct(id: Seasons.season, originalPurchaseDate: clock.now)
+        front.seed(bought)
+        await store.refresh()
+        front.revoke(Seasons.season)
+        #expect(await waitUntil { running() == nil })
+        clock.advance(by: .seconds(3_600))
+        await store.refresh()
+        // Not counted, so not "already counted": taken, held, and then let go when the listing never has it.
+        #expect(try await store.takePurchase(.purchased(bought), of: Seasons.season) == .nonRenewing(
+            NonRenewingPeriod(startedAt: bought.purchaseDate, endsAt: bought.purchaseDate.addingTimeInterval(30 * day))))
+    }
+
     /// The purchase date is the App Store's, and this device's clock can be behind it.
     @Test("a purchase dated AHEAD of this device's clock is its own period, and runs when the clock reaches it")
     func aheadOfTheClock() async throws {
