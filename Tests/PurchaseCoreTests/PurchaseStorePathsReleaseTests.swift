@@ -317,8 +317,11 @@ struct PurchaseStorePathsReleaseTests {
         front.say([expired])
         await store.refresh()
         #expect(store.standing.subscription(in: Wares.group).isActive == true)
-        // Looked at again soon, and no later than the doubt allows.
-        #expect(clock.deadlines == [clock.now.addingTimeInterval(2)])
+        // Looked at again soon, and no later than the doubt allows. Waited for: the look is
+        // scheduled in a task of its own, which a slow machine has not started by this line.
+        let soon = clock.now.addingTimeInterval(2)
+        #expect(await waitUntil { clock.deadlines == [soon] })
+        #expect(clock.deadlines == [soon])
         clock.advance(by: .seconds(29))
         await store.refresh()
         #expect(store.standing.subscription(in: Wares.group).isActive == true)
